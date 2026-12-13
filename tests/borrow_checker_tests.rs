@@ -418,3 +418,87 @@ fn valid_mut_borrow_ends_before_read() {
     ",
     );
 }
+
+
+// --- Hardening regressions (fleet review, 2026-12) -------------------------
+
+#[test]
+fn deep_nesting_is_rejected_not_aborted() {
+    // Uncapped recursion used to abort the process (uncatchable stack
+    // overflow) on hostile input; it must now return a ParseError.
+    let depth = 200;
+    let code = format!(
+        "fn main() {{ let x = {}1{}; }}",
+        "(".repeat(depth),
+        ")".repeat(depth)
+    );
+    let mut parser = Parser::new(&code);
+    let result = parser.parse();
+    assert!(
+        matches!(result, Err(borrow_checker::error::BorrowError::ParseError { .. })),
+        "expected ParseError for {depth}-deep nesting, got {:?}",
+        result.map(|_| "Ok")
+    );
+}
+
+#[test]
+fn move_while_borrowed_after_if_is_rejected() {
+    // check_if used to reset the borrow graph, discarding borrows registered
+    // before the branch — `let t = s` below was silently accepted.
+    let code = r#"fn main() {
+        let s = "hi";
+        let r = &s;
+        if true { let z = 1; }
+        let t = s;
+    }"#;
+    let err = expect_err(code);
+    assert!(
+        matches!(err, borrow_checker::error::BorrowError::MoveWhileBorrowed { .. }),
+        "expected MoveWhileBorrowed, got {:?}",
+        err
+    );
+}
+
+#[test]
+fn borrow_dying_with_block_still_allows_move() {
+    // Counterpart to the join fix: over-approximation must not leak —
+    // once the borrower's block ends, the borrowed value is movable again.
+    expect_ok(
+        r#"fn main() {
+        let s = "hi";
+        {
+            let r = &s;
+            let u = r;
+        }
+        let t = s;
+    }"#,
+    );
+}
+
+#[test]
+fn hand_built_empty_path_errors_not_panics() {
+    // check_program is public and the AST types are publicly constructible;
+    // a hand-built Path with no segments must error, not panic on indexing.
+    use borrow_checker::ast::{Expr, Func, Path, Program};
+    use borrow_checker::span::Span;
+    let program = Program {
+        functions: vec![Func {
+            name: "main".to_string(),
+            params: vec![],
+            ret_ty: None,
+            body: Expr::Path(Path {
+                segments: vec![],
+                span: Span::new(0, 0),
+            }),
+            span: Span::new(0, 0),
+        }],
+        span: Span::new(0, 0),
+    };
+    let mut checker = BorrowChecker::new();
+    let result = checker.check_program(&program);
+    assert!(
+        matches!(result, Err(borrow_checker::error::BorrowError::ParseError { .. })),
+        "expected ParseError for empty path, got {:?}",
+        result.map(|_| "Ok")
+    );
+}

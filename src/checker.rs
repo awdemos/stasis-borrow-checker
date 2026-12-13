@@ -151,7 +151,7 @@ impl BorrowChecker {
                             let borrower_name = pattern.name().unwrap_or("_").to_string();
                             self.register_borrow(
                                 &borrower_name,
-                                &path.segments[0],
+                                Self::path_segment(path)?,
                                 *mutable,
                                 *ref_span,
                             )?;
@@ -168,7 +168,7 @@ impl BorrowChecker {
 
                     if !self.is_var_copy_type(init_expr)
                         && let Expr::Path(path) = init_expr {
-                            self.try_move(&path.segments[0], *span)?;
+                            self.try_move(Self::path_segment(path)?, *span)?;
                         }
                 }
 
@@ -197,14 +197,14 @@ impl BorrowChecker {
             Expr::Bool(_, _) | Expr::Int(_, _) | Expr::String(_, _) | Expr::Unit(_) => Ok(()),
 
             Expr::Path(path) => {
-                let var = &path.segments[0];
+                let var = Self::path_segment(path)?;
                 match self.scope.get(var) {
                     None => Err(BorrowError::VariableNotFound {
-                        name: var.clone(),
+                        name: var.to_string(),
                         span: path.span,
                     }),
                     Some(OwnershipState::Moved { .. }) => Err(BorrowError::UseAfterMove {
-                        name: var.clone(),
+                        name: var.to_string(),
                         span: path.span,
                     }),
                     _ => Ok(()),
@@ -219,7 +219,7 @@ impl BorrowChecker {
                 self.check_expr(inner)?;
                 match inner.as_ref() {
                     Expr::Path(path) => {
-                        let var = &path.segments[0];
+                        let var = Self::path_segment(path)?;
                         self.validate_borrow(var, *mutable, *span)?;
                         let borrower = self.fresh_temp();
                         self.register_borrow(&borrower, var, *mutable, *span)
@@ -228,9 +228,9 @@ impl BorrowChecker {
                         expr: deref_inner, ..
                     } => {
                         if let Expr::Path(p) = deref_inner.as_ref() {
-                            self.validate_borrow(&p.segments[0], *mutable, *span)?;
+                            self.validate_borrow(Self::path_segment(p)?, *mutable, *span)?;
                             let borrower = self.fresh_temp();
-                            self.register_borrow(&borrower, &p.segments[0], *mutable, *span)
+                            self.register_borrow(&borrower, Self::path_segment(p)?, *mutable, *span)
                         } else {
                             Ok(())
                         }
@@ -298,23 +298,23 @@ impl BorrowChecker {
                 span,
             } => {
                 if let Expr::Path(path) = target.as_ref() {
-                    let var = &path.segments[0];
+                    let var = Self::path_segment(path)?;
                     if self.borrow_graph.is_borrowed(var) {
                         return Err(BorrowError::AssignWhileBorrowed {
-                            name: var.clone(),
+                            name: var.to_string(),
                             span: *span,
                         });
                     }
                     if let Some(OwnershipState::Moved { .. }) = self.scope.get(var) {
                         return Err(BorrowError::UseAfterMove {
-                            name: var.clone(),
+                            name: var.to_string(),
                             span: *span,
                         });
                     }
                 }
                 self.check_expr(value)?;
                 if let Expr::Path(path) = target.as_ref() {
-                    let var = &path.segments[0];
+                    let var = Self::path_segment(path)?;
                     if let Some(state) = self.scope.get_mut(var) {
                         *state = OwnershipState::Owned;
                     }
@@ -423,12 +423,32 @@ impl BorrowChecker {
             }
         }
 
-        self.borrow_graph = BorrowGraph::new();
-        for (name, state) in &self.scope.variables {
-            if matches!(state, OwnershipState::Moved { .. }) {
-                self.borrow_graph.record_move(name);
+        // Join, don't discard: borrows that were active before the `if`
+        // must stay active afterwards (resetting the graph let
+        // move-while-borrowed slip through), and each branch's effects
+        // persist only when the borrower outlives the branch. This is a
+        // conservative union — over-approximating borrows is sound for
+        // the borrow checks; dropping them is not.
+        let mut joined = self.borrow_graph.clone();
+        for branch_graph in [&then_checker.borrow_graph, &else_checker.borrow_graph] {
+            for (borrower, borrows) in &branch_graph.borrows {
+                if !self.scope.variables.contains_key(borrower.as_str()) {
+                    continue; // branch-local reference: dead after the if
+                }
+                for borrow in borrows {
+                    joined.add_borrow(borrow.clone());
+                }
+            }
+            for name in &branch_graph.moved {
+                joined.record_move(name);
             }
         }
+        for (name, state) in &self.scope.variables {
+            if matches!(state, OwnershipState::Moved { .. }) {
+                joined.record_move(name);
+            }
+        }
+        self.borrow_graph = joined;
 
         Ok(())
     }
@@ -442,11 +462,30 @@ impl BorrowChecker {
         self.copy_types.contains(ty_name)
     }
 
+    /// First segment of a path expression.
+    ///
+    /// `check_program` is public and the AST types are publicly constructible,
+    /// so a hand-built `Path` with no segments must produce an error rather
+    /// than panic on indexing.
+    fn path_segment(path: &crate::ast::Path) -> Result<&str> {
+        path.segments
+            .first()
+            .map(|s| s.as_str())
+            .ok_or_else(|| BorrowError::ParseError {
+                message: "path expression with no segments".into(),
+                span: path.span,
+            })
+    }
+
     fn is_var_copy_type(&self, expr: &Expr) -> bool {
         match expr {
             Expr::Bool(..) | Expr::Int(..) | Expr::Unit(..) => true,
             Expr::Path(path) => {
-                let var = &path.segments[0];
+                // Malformed (segment-less) paths are not copy types; the
+                // move path through try_move reports them properly.
+                let Some(var) = path.segments.first() else {
+                    return false;
+                };
                 self.var_types
                     .get(var)
                     .map(|t| self.is_type_copy(t))
@@ -498,7 +537,7 @@ impl BorrowChecker {
             return Ok(());
         }
         match expr {
-            Expr::Path(path) => self.try_move(&path.segments[0], path.span),
+            Expr::Path(path) => self.try_move(Self::path_segment(path)?, path.span),
             Expr::Clone { .. } => Ok(()),
             _ => Ok(()),
         }
