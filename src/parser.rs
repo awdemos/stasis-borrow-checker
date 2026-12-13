@@ -20,7 +20,18 @@ use crate::span::Span;
 pub struct Parser {
     input: Vec<char>,
     pos: usize,
+    /// Current expression nesting depth, used to reject pathologically
+    /// nested input with an error instead of a stack-overflow abort.
+    depth: usize,
 }
+
+/// Maximum expression nesting depth the recursive-descent parser accepts.
+/// Anything deeper is rejected as a [`BorrowError::ParseError`](crate::error::BorrowError::ParseError)
+/// rather than risking an uncatchable stack overflow on hostile input.
+/// Each nesting level costs ~11 stack frames across the precedence chain,
+/// so the cap must stay low enough to fit the smallest thread stack
+/// (2 MiB for test threads): 64 levels ≈ 0.7 MiB worst case.
+const MAX_PARSE_DEPTH: usize = 64;
 
 impl Parser {
     /// Create a new parser for the given source text.
@@ -28,6 +39,7 @@ impl Parser {
         Self {
             input: input.chars().collect(),
             pos: 0,
+            depth: 0,
         }
     }
 
@@ -208,7 +220,21 @@ impl Parser {
     }
 
     fn parse_expr(&mut self) -> Result<Expr> {
-        self.parse_assign()
+        // Depth guard: every nesting level (parens, if/while bodies,
+        // blocks) re-enters through here, so bounding this bounds the
+        // recursion depth of the whole descent.
+        if self.depth >= MAX_PARSE_DEPTH {
+            return Err(BorrowError::ParseError {
+                message: format!(
+                    "expression nested more than {MAX_PARSE_DEPTH} levels deep"
+                ),
+                span: Span::new(self.pos, self.pos),
+            });
+        }
+        self.depth += 1;
+        let result = self.parse_assign();
+        self.depth -= 1;
+        result
     }
 
     fn parse_assign(&mut self) -> Result<Expr> {
