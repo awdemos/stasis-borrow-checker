@@ -181,13 +181,11 @@ impl Parser {
                 return false;
             }
         }
-        if s.chars().all(|c| c.is_alphanumeric() || c == '_')
+        // Identifier ends here only if the following char (when present)
+        // is not an identifier continuation.
+        !(s.chars().all(|c| c.is_alphanumeric() || c == '_')
             && self.pos + chars.len() < self.input.len()
-                && self.input[self.pos + chars.len()].is_alphanumeric()
-            {
-                return false;
-            }
-        true
+            && self.input[self.pos + chars.len()].is_alphanumeric())
     }
 
     fn parse_let_stmt(&mut self) -> Result<Stmt> {
