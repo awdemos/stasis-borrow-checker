@@ -1,37 +1,41 @@
-# Stasis — A Rust Borrow Checker in Idiomatic Rust
+# Stasis Borrow Checker
 
-A simplified, educational implementation of a Rust-like borrow checker, written entirely in idiomatic Rust. **Stasis** validates ownership, borrowing, and move semantics for a subset of Rust syntax.
+A Rust library that parses a small subset of Rust syntax and checks ownership and borrowing rules, reporting problems such as use after move, two live mutable borrows, and moving a value that is still borrowed. The repository is named `stasis-borrow-checker`; the crate itself is published as `borrow-checker`.
 
 ## What it does
 
-Stasis parses a simplified Rust program and runs it through a flow-sensitive borrow checker that enforces:
+The crate parses a simplified Rust program into an AST (abstract syntax tree) and runs it through a flow-sensitive borrow checker, meaning the check follows statements in the order they appear rather than treating the whole function at once. It enforces:
 
-- **Use after move**: detects reads of moved values
-- **Move while borrowed**: prevents moving values with active borrows
-- **Multiple mutable borrows**: forbids `&mut x` + `&mut x`
-- **Mutable + immutable overlap**: catches conflicts both ways
-- **Borrow after move**: can't reference moved values
-- **Assign while borrowed**: prevents writes to borrowed variables
-- **Block scoping**: borrows and local variables are dropped at `}`
-- **Copy types**: `int`, `bool`, `()` are tracked as Copy (no moves); strings are non-Copy
+- **Use after move**: reads of values that have already been moved
+- **Move while borrowed**: moving a value that has an active borrow
+- **Multiple mutable borrows**: two live `&mut x` on the same variable
+- **Mutable and immutable overlap**: conflicts in either direction
+- **Borrow after move**: taking a reference to a moved value
+- **Assign while borrowed**: writing to a variable that is currently borrowed
+- **Block scoping**: borrows and local variables end at `}`
+- **Copy types**: types whose values are duplicated rather than moved (such as `int`, `bool`, and `()`), tracked separately from non-Copy types like strings
 
-## Example
+## Examples
 
-```rust
-fn main() {
-    let x = "hello";       // x owns the string
-    let r = &x;            // immutable borrow of x
-    let y = x;             // ❌ ERROR: can't move x while borrowed
-}
-```
+Accepted:
 
 ```rust
 fn main() {
     let x = "hello";
     {
-        let r = &mut x;    // mutable borrow — OK inside block
+        let r = &mut x;    // mutable borrow, valid inside the block
     }                       // borrow ends here
-    let r2 = &x;            // ✅ OK: mutable borrow was dropped
+    let r2 = &x;            // OK: the mutable borrow was dropped
+}
+```
+
+Rejected:
+
+```rust
+fn main() {
+    let x = "hello";       // x owns the string
+    let r = &x;            // immutable borrow of x
+    let y = x;             // error: cannot move x while it is borrowed
 }
 ```
 
@@ -39,15 +43,17 @@ fn main() {
 
 | Module | Purpose |
 |---|---|
-| `ast` | AST types for a simplified Rust subset |
-| `parser` | Hand-written recursive descent parser |
+| `ast` | AST types for the simplified Rust subset |
+| `parser` | Hand-written recursive descent parser (a parser that calls itself once per grammar rule) |
 | `span` | Source location tracking |
-| `ownership` | `OwnershipState` machine (Owned → Moved/Borrowed) |
-| `borrow_graph` | Active borrow relationship tracking |
+| `ownership` | `OwnershipState` machine: Owned, Moved, Borrowed |
+| `borrow_graph` | Tracks which borrows are currently active |
 | `checker` | Core borrow checking algorithm |
-| `error` | Rust-like error diagnostics |
+| `error` | Error diagnostics |
 
 ## Grammar
+
+Summary of what the parser accepts, not a complete specification:
 
 ```
 program   ::= function*
@@ -57,15 +63,25 @@ stmt      ::= "let" pat (":" type)? ("=" expr)? ";" | expr ";"
 pat       ::= ident | "_"
 ```
 
-Supports: `if`/`else`, `while`, `return`, `&`/`&mut` references, `.clone()`.
+The parser also handles `if`/`else`, `while`, `return`, `&` and `&mut` references, and `.clone()`.
+
+## Prerequisites
+
+A Rust toolchain with `cargo` and `rustc` on your `PATH`, recent enough to support the 2024 edition declared in `Cargo.toml`.
 
 ## Run
 
 ```bash
-cargo run --example demo    # see all rules in action
-cargo test                  # 29 tests
+cargo run --example demo    # runs examples/demo.rs, which exercises each rule
+cargo test                  # runs the test suite in tests/borrow_checker_tests.rs
 ```
 
-## Why "Stasis"?
+To use the checker from your own Rust code, start from `examples/demo.rs`, which shows how the library is driven end to end.
 
-*Stasis* — a state of equilibrium where ownership is static and known at compile time. Also, the opposite of "motion" (mutation, moves).
+## Contributing
+
+See `AGENTS.md` at the repository root for project guidance.
+
+## License
+
+See the `LICENSE` file at the repository root.
