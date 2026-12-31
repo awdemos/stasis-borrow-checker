@@ -1,5 +1,7 @@
 # Stasis Borrow Checker
 
+[![Sponsor on GitHub](https://img.shields.io/badge/Sponsor-GitHub%20Sponsors-ea4aaa?logo=githubsponsors&logoColor=white)](https://github.com/sponsors/awdemos)
+
 A Rust library that parses a small subset of Rust syntax and checks ownership and borrowing rules, reporting problems such as use after move, two live mutable borrows, and moving a value that is still borrowed. The repository is named `stasis-borrow-checker`; the crate itself is published as `borrow-checker`.
 
 ## What it does
